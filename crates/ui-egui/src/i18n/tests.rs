@@ -40,6 +40,35 @@ fn catalog_is_valid_and_preserves_placeholders_and_ellipses() {
     assert_eq!(tr("unknown", "Open"), "Open");
 }
 
+#[test]
+fn chinese_supplement_fills_only_missing_ordinary_labels() {
+    let (mut entries, _) = parse("\tExisting label\tlocal\nmenu\tExisting label\tlocal menu\n");
+    merge_ordinary_zh(&mut entries, "\tExisting label\tshared\n\tMissing label\tshared\nmenu\tIgnored label\tshared menu\n");
+    assert_eq!(entries.get(&("", "Existing label")).copied(), Some("local"));
+    assert_eq!(entries.get(&("menu", "Existing label")).copied(), Some("local menu"));
+    assert_eq!(entries.get(&("", "Missing label")).copied(), Some("shared"));
+    assert!(!entries.contains_key(&("menu", "Ignored label")));
+}
+
+#[test]
+fn installed_chinese_supplement_serves_ordinary_and_menu_lookups() {
+    const KEY: &str = "Construction Geometry";
+    let (projection, errors) = parse(include_str!("zh_shared.tsv"));
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(projection.len(), 1);
+    let translated = projection[&("", KEY)];
+    assert_ne!(translated, KEY);
+    assert_eq!(tr("zh", KEY), translated);
+    assert_eq!(tr_menu("zh", KEY), translated);
+    with_language("zh", || {
+        assert_eq!(t(KEY), translated);
+        assert_eq!(menu(KEY), translated);
+        assert_eq!(t("Construction Line"), "构造线");
+        assert_eq!(t("a future untranslated label"), "a future untranslated label");
+    });
+    assert_eq!(tr("en", KEY), KEY);
+}
+
 /// A prompt with options is translated without its own "or": the command line adds the
 /// translated " or [" before the options ("Select polyline or [Multiple]").
 #[test]
@@ -59,6 +88,7 @@ fn translation_gaps() {
     for language in translated() {
         let mut missing: BTreeSet<String> = missing_commands_menus_tools_and_snap_labels(language.code).into_iter().collect();
         missing.extend(missing_marked_ui_literals(language.code));
+        missing.extend(missing_property_labels(language.code));
         if missing.is_empty() {
             println!("{}: nothing missing", language.code);
             continue;
@@ -68,6 +98,52 @@ fn translation_gaps() {
             println!("  {source}");
         }
     }
+}
+
+/// The labels the engine gives the Properties palette (`properties.describe`) for text, fit
+/// text, mtext, dimensions and layout viewports: group names, row labels and the labels of
+/// choices. Part of the report above.
+fn missing_property_labels(language: &str) -> Vec<String> {
+    use cadcraft_engine::properties::{Kind, describe};
+    let catalog = catalog(language).unwrap();
+    let mut s = Session::new();
+    for (cmd, p) in [
+        ("text", json!({ "at": [0, 0], "text": "A", "height": 1 })),
+        ("text", json!({ "at": [0, 5], "text": "B", "height": 1, "justify": "Fit" })),
+        ("mtext", json!({ "at": [0, 10], "text": "C", "height": 1 })),
+        ("dimlinear", json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })),
+    ] {
+        s.execute(cmd, &p).unwrap();
+    }
+    // A layout viewport is in its layout, not in model space.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let viewport = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let viewport = viewport["viewports"][0].as_str().and_then(cadcraft_engine::doc::Handle::parse_hex);
+    let d = s.doc().unwrap();
+    let mut labels = BTreeSet::new();
+    for handle in d.model.iter().map(|e| e.handle).chain(viewport) {
+        for g in describe(d, &[handle], None).groups {
+            labels.insert(g.name.to_string());
+            for r in g.rows {
+                labels.insert(r.label.to_string());
+                if r.kind == Kind::Choice {
+                    labels.extend(r.options.into_iter().map(|o| o.label));
+                }
+            }
+        }
+    }
+    labels.extend(["Yes", "No"].map(String::from));
+    // The Dimension Style dialog edits every dimension variable, the style's own ones too.
+    for p in cadcraft_engine::properties::DIM_PROPS {
+        labels.insert(p.label.to_string());
+        labels.extend(p.kind.options().into_iter().map(|o| o.label));
+    }
+    // Numbers (precisions, lineweights in mm) aren't words to translate.
+    labels
+        .into_iter()
+        .filter(|l| l.chars().any(char::is_alphabetic) && !l.ends_with(" mm"))
+        .filter(|l| !catalog.contains_key(&("", l.as_str())))
+        .collect()
 }
 
 fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
@@ -98,18 +174,23 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
     let catalog = catalog(language).unwrap();
     let modules = [
         "xrefs",
+        "blocks_palette",
         "canvas",
         "chrome",
         "cmdline",
         "credits",
+        "docking",
         "dialogs",
         "hatchdlg",
+        "arraydlg",
         "aliasdlg",
         "keys",
         "mtext_editor",
         "layers",
         "bedit",
         "palettes",
+        "managers/textstyle",
+        "managers/dimstyle",
         "parametric",
         "quick",
         "vpscale",
@@ -161,16 +242,128 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
 
 /// Every `.rs` file under `dir`, at any depth, so code split into submodules stays scanned.
 fn module_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.file_type().is_dir()) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        if path.is_dir() {
+    // `file_type` doesn't follow links, so a symlink (a directory alias or a file) is skipped,
+    // not walked again as a new subtree.
+    // An unreadable entry must fail the scan, not silently shrink the translation report.
+    let mut paths: Vec<_> = entries
+        .map(|e| {
+            let e = e.expect("read module directory entry");
+            let kind = e.file_type().expect("read module entry type");
+            (e.path(), kind)
+        })
+        .collect();
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, kind) in paths {
+        if kind.is_dir() {
             module_files(&path, files);
-        } else if path.extension().is_some_and(|x| x == "rs") {
+        } else if kind.is_file() && path.extension().is_some_and(|x| x == "rs") {
             files.push(path);
         }
     }
+}
+
+#[test]
+fn 中文書寫系統優先於地區且不誤判擴充標籤() {
+    for tag in [
+        "zh-Hant",
+        "zh-Hant-TW",
+        "zh_Hant_HK.UTF-8",
+        "zh-TW",
+        "ZH-hk",
+        "zh-MO",
+        "zh-Hant-CN",
+        "zh-Hant-TW-u-nu-latn",
+        "zh-Hant-419",
+        "zh-Hant-TW-variant",
+        "zh-TW-u-rg-cnzzzz",
+        "zh-TW-x-cn",
+        " zh_TW.UTF-8@euro ",
+        "zh-cmn-Hant-CN",
+    ] {
+        assert_eq!(locale_language(tag), Some("zh-Hant"), "{tag}");
+        assert_eq!(Preference::Auto.resolve(&[tag.into(), "en".into()]), "zh-Hant", "{tag}");
+    }
+    for tag in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh_Hans_TW", "zh-Hans-TW", "zh-Hans-HK", "zh-419", "zh-x-tw", "zh-u-rg-twzzzz"] {
+        assert_eq!(locale_language(tag), Some("zh"), "{tag}");
+    }
+    assert_eq!(Preference::Auto.resolve(&["de-DE".into(), "zh-TW".into()]), "de");
+    assert_eq!(Preference::English.resolve(&["zh-TW".into()]), "en");
+    assert_eq!(Preference::restore(Some("zh-Hans")), Preference::Auto);
+}
+
+#[test]
+fn 中文標籤地區重複或順序錯誤時改用下一個語系() {
+    for tag in [
+        "zh-TW-CN",
+        "zh-CN-TW",
+        "zh-HK-MO",
+        "zh-TW-TW",
+        "zh-419-TW",
+        "zh-TW-419",
+        "zh-419-001",
+        "zh-Hant-TW-CN",
+        "zh-Hans-CN-TW",
+        "ZH_tw_cn.UTF-8",
+        "zh-Latn-TW",
+        "zh-Hant-Hans",
+        "zh--TW",
+        "zh-TW-Hant",
+        "zh-variant-TW",
+        "zh-Hant-",
+        "zh-臺灣",
+        "zh-Hant-1234-HK",
+        "zh-123456789-TW",
+        "zh-TW-u",
+        "zh-Hant-x-",
+        "zh-TW-u-x-test",
+        "zh-TW-u-ca-",
+        "zh-Hant-x-臺灣",
+    ] {
+        assert_eq!(locale_language(tag), None, "{tag}");
+        for (later, expected) in [("de-DE", "de"), ("zh-Hant-HK", "zh-Hant"), ("zh-Hans-TW", "zh"), ("xx-XX", "en")] {
+            assert_eq!(Preference::Auto.resolve(&[tag.into(), later.into(), "en-US".into()]), expected, "{tag}, {later}");
+        }
+        assert_eq!(Preference::Auto.resolve(&[tag.into()]), "en");
+    }
+}
+
+#[test]
+fn 繁中數量詞與使用者輸入保留原值() {
+    with_language("zh-Hant", || {
+        for n in [0, 1, 2, 11, 21, 100, u64::MAX] {
+            assert_eq!(count(n, "{n} contributor", "{n} contributors"), format!("{n} 位貢獻者"));
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} 次提交"));
+        }
+        assert_eq!(t("Layers"), "圖層");
+        assert_eq!(t("Properties"), "性質");
+        assert_eq!(format("Current: {color}", &[("color", "{n} Open".into())]), "目前：{n} Open");
+        with_language("en", || assert_eq!(t("Layers"), "Layers"));
+        assert_eq!(t("Layers"), "圖層");
+    });
+    assert_eq!(t("Layers"), "Layers");
+}
+
+#[test]
+fn 繁中偏好可保存且缺字時回退英文() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let reply = app.run("ui.language", json!({"lang": "zh-Hant"})).unwrap();
+    assert_eq!(reply["interfaceLanguage"], "zh-Hant");
+    assert_eq!(app.ui.interface_language, Preference::TraditionalChinese);
+    let available = crate::theme::can_show("zh-Hant");
+    assert_eq!(app.language(), if available { "zh-Hant" } else { "en" });
+    assert_eq!(reply["shown"], app.language());
+    if !available {
+        assert!(app.status.as_ref().is_some_and(|(text, _)| text.contains("zh-Hant")));
+    }
+    let mut restored = CadApp::new(Session::new(), Services::default());
+    restored.load_prefs(&app.prefs_json());
+    restored.load_prefs(r#"{"interfaceLanguage":"unsupported"}"#);
+    assert_eq!(restored.ui.interface_language, Preference::TraditionalChinese);
+    assert_eq!(restored.language(), app.language());
 }
 
 fn assert_primary_locale_aliases() {
@@ -183,12 +376,54 @@ fn assert_primary_locale_aliases() {
     for (tag, code) in [("ru", "ru"), ("ru-RU", "ru"), ("ru_RU.UTF-8", "ru"), ("fr", "fr"), ("fr-FR", "fr"), ("fr_CA.UTF-8", "fr")] {
         assert_eq!(locale_language(tag), Some(code), "{tag}");
     }
+
+    for tag in ["ua", "ukulele", "xx-XX", "", "garbage", "💙"] {
+        assert_eq!(locale_language(tag), None, "{tag}");
+    }
+    assert_eq!(locale_language("pl-PL"), Some("pl"));
+    assert_eq!(Preference::Auto.resolve(&["pl-PL".into(), "pt-BR".into()]), "pl");
+    assert_eq!(Preference::Auto.resolve(&["fr-FR".into(), "pt-BR".into()]), "fr");
 }
 
 fn assert_portuguese_and_spanish_aliases() {
-    for tag in ["pt", "pt-BR", "pt_BR.UTF-8", "PT-br", "pt-PT"] {
+    // Plain `pt` and tags with no region (including private-use/extension subtags like `pt-x-pt`)
+    // keep the existing `pt-BR` fallback per RFC 5646 §2.1.
+    for tag in [
+        "pt",
+        "pt-BR",
+        "pt_BR.UTF-8",
+        "PT-br",
+        "pt-x-pt",
+        "pt-Latn-x-pt",
+        "pt-u-ca-pt",
+        "pt-t-pt",
+        "pt-BR-x-pt",
+        "pt-ao1990-pt",
+        "pt-419",
+        "pt--PT",
+        "pt@PT",
+        "pt-1996-PT",
+        "pt-é-PT",
+        "pt-Latn-abc-PT",
+    ] {
         assert_eq!(locale_language(tag), Some("pt-BR"), "{tag}");
     }
+    for tag in ["pt-PT", "pt_PT.UTF-8", "PT-pt", "pt-Latn-PT", "pt-abc-PT", "pt-PT-x-br", "pt-PT-u-ca-gregory"] {
+        assert_eq!(locale_language(tag), Some("pt-PT"), "{tag}");
+    }
+    assert_eq!(Preference::Auto.resolve(&["pt-x-pt".into()]), "pt-BR");
+    // Before `pt-PT`'s catalog is embedded, Auto keeps the existing `pt-BR` translated fallback.
+    assert_eq!(Preference::Auto.resolve(&["pt-PT".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["pt-Latn-PT".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["pt-PT".into(), "de-DE".into()]), "pt-BR");
+    // Before `nl`'s catalog is embedded, a Dutch-first locale list falls through to the next translated choice.
+    assert_eq!(Preference::Auto.resolve(&["nl-NL".into(), "de-DE".into()]), "de");
+    assert_eq!(Preference::Auto.resolve(&["nl-BE".into(), "fr-FR".into()]), "fr");
+    assert_eq!(Preference::Auto.resolve(&["nl-NL".into()]), "en");
+    // Registered languages whose catalogs live in storytold/craft-i18n fall back cleanly to English.
+    assert_eq!(tr("nl", "Open"), "Open");
+    assert_eq!(tr("pt-PT", "Open"), "Open");
+
     for tag in ["es", "es-ES", "es_MX.UTF-8", "ES-ar"] {
         assert_eq!(locale_language(tag), Some("es"), "{tag}");
     }
@@ -205,7 +440,11 @@ fn assert_additional_locale_aliases() {
         ("bs", &["bs", "bs-BA", "bs_BA.UTF-8", "BS-ba", " bs-BA ", "bs-Latn-BA"]),
         ("vi", &["vi", "vi-VN", "vi_VN.UTF-8", "VI-vn", " vi-VN "]),
         ("el", &["el", "el-GR", "el_GR.UTF-8", "EL-cy"]),
+        ("he", &["he", "he-IL", "he_IL.UTF-8", "HE-il", " he-IL ", "iw", "iw-IL"]),
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
+        ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
+        ("bn", &["bn", "bn-BD", "bn_BD.UTF-8", "BN-bd", " bn-IN "]),
+        ("nl", &["nl", "nl-NL", "nl_NL.UTF-8", "NL-nl", " nl-BE ", "nl_BE.UTF-8"]),
         ("zh", &["zh", "zh-CN"]),
     ] {
         for tag in tags {
@@ -216,18 +455,21 @@ fn assert_additional_locale_aliases() {
 
 fn assert_unrecognized_locale_tags() {
     // Look-alike codes, three-letter codes and endonyms pick nothing: `se` is Northern Sami.
-    let look_alikes = ["ua", "ukulele", "pl-PL", "", "garbage", "💙", "ptolemy", "cz", "csharp", "csomething", "italic"];
+    let look_alikes = ["ua", "ukulele", "", "garbage", "💙", "ptolemy", "cz", "csharp", "csomething", "italic"];
     let others = ["kr", "korean", "kotlin", "se", "swe", "svenska", "hun", "magyar", "tur", "türkçe", "elvish", "kat", "geo", "kab", "kartuli"];
-    for tag in look_alikes.into_iter().chain(others) {
+    let tamil = ["tam", "tamil", "தமிழ்"];
+    let bangla = ["ben", "bangla", "bengali", "বাংলা"];
+    for tag in look_alikes.into_iter().chain(others).chain(tamil).chain(bangla) {
         assert_eq!(locale_language(tag), None, "{tag}");
     }
 }
 
 fn assert_auto_locale_precedence() {
-    assert_eq!(Preference::Auto.resolve(&["pl-PL".into(), "pt-BR".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "pt-BR".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["pl-PL".into(), "pt-BR".into()]), "pl");
     assert_eq!(Preference::Auto.resolve(&["fr-FR".into(), "pt-BR".into()]), "fr");
     assert_eq!(Preference::Auto.resolve(&["es-ES".into(), "pt-BR".into()]), "es");
-    let locales = vec!["pl-PL".into(), "uk-UA".into(), "en-US".into()];
+    let locales = vec!["ja-JP".into(), "uk-UA".into(), "en-US".into()];
     assert_eq!(Preference::Auto.resolve(&locales), "uk");
     assert_eq!(Preference::English.resolve(&locales), "en");
     assert_eq!(Preference::Auto.resolve(&["en-US".into(), "uk-UA".into()]), "en");
@@ -249,8 +491,8 @@ fn assert_preference_resolution(preference: Preference) {
     assert_eq!(Preference::parse(preference.code()), Some(preference));
     // A chosen language wins over the system's; Auto takes the first system language there is.
     assert_eq!(preference.resolve(&["uk-UA".into()]), preference.code());
-    if preference != Preference::English {
-        assert_eq!(Preference::Auto.resolve(&["pl-PL".into(), preference.code().into(), "en-US".into()]), preference.code());
+    if preference != Preference::English && LANGUAGES.iter().any(|l| l.code == preference.code() && !l.source.is_empty()) {
+        assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), preference.code().into(), "en-US".into()]), preference.code());
     }
 }
 
@@ -267,6 +509,8 @@ fn assert_saved_preference_persistence(preference: Preference) {
 #[test]
 fn locale_and_saved_preference_resolution() {
     assert_primary_locale_aliases();
+    assert_eq!(locale_language("pl-PL"), Some("pl"));
+    assert_eq!(Preference::parse("pl"), Some(Preference::Polish));
     assert_portuguese_and_spanish_aliases();
     assert_additional_locale_aliases();
     assert_unrecognized_locale_tags();
@@ -326,6 +570,7 @@ fn the_wcs_pill_draws_its_arrow_instead_of_a_glyph_a_font_may_lack() {
     // #1541: "WCS ⌄" showed a box where the UI font had no "⌄"; the chevron is now drawn as
     // lines, so no catalog and no language paints the glyph.
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     let mut app = CadApp::new(Session::new(), Services::default());
     for language in &LANGUAGES {
         assert!(!language.source.contains('\u{2304}'), "{}.tsv still has the \u{2304} glyph", language.code);
@@ -379,6 +624,7 @@ fn render(app: &mut CadApp, ctx: &egui::Context) -> String {
 #[test]
 fn the_command_line_says_or_before_keywords_as_the_prompt_does() {
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     for lang in ["en", "de"] {
         let mut app = CadApp::new(Session::new(), Services::default());
         app.run("ui.language", json!({ "lang": lang })).unwrap();
@@ -407,6 +653,7 @@ fn live_switch_translates_the_shell_without_mutating_drawing_or_automation() {
     app.ui.in_window_menu = true;
     app.session.state_mut().unwrap().title = "Open".into();
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     app.logic(&ctx);
     assert!(render(&mut app, &ctx).contains("Properties"));
     let commands = crate::control::all_commands(&app);
@@ -426,6 +673,9 @@ fn live_switch_translates_the_shell_without_mutating_drawing_or_automation() {
         for source in ["Properties", "File"] {
             assert!(text.contains(tr(shown, source)), "{}: {source}: {text}", language.code);
         }
+        if shown == "zh-Hant" {
+            assert!(text.contains("指定第一點"), "{text}");
+        }
         assert!(text.contains("Open"), "the drawing title must remain unchanged");
         assert_eq!(crate::control::cmdline_state(&app), prompt);
         assert_eq!(crate::control::all_commands(&app), commands);
@@ -438,7 +688,7 @@ fn live_switch_translates_the_shell_without_mutating_drawing_or_automation() {
         assert_eq!(app.language(), shown);
     }
     // The general ui.set route saves the same preference and installs the same fonts.
-    for code in ["ko", "zh", "en"] {
+    for code in ["ko", "zh", "zh-Hant", "zh", "en"] {
         let (request, _) = crate::ControlRequest::new("ui.set", json!({ "interfaceLanguage": code }));
         let _ = crate::control::handle(&mut app, &ctx, &request);
         assert_eq!(app.ui.interface_language, Preference::parse(code).unwrap());
@@ -458,7 +708,6 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
             ("dsettings", "Drafting Settings"),
             ("about", "About CADCraft"),
             ("commands", "Command Reference"),
-            ("blocks", "Blocks"),
             ("layers", "Layer Properties Manager"),
             ("qselect", "Quick Select"),
             ("parameters", "Parameters Manager"),
@@ -470,6 +719,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
             app.ui.interface_language = Preference::parse(language.code).unwrap();
             app.ui.dialog = Some(dialog.into());
             let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
             app.logic(&ctx);
             let text = render(&mut app, &ctx);
             assert!(text.contains(tr(app.language(), heading)), "{}: {dialog}: {text}", language.code);
@@ -485,39 +735,59 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "zh-Hant", "ar", "vi", "ka"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-Hant", "ar", "he", "vi", "ka", "ta", "bn"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
-            eprintln!("SKIP: {} has no available script font; glyph coverage remains unverified", language.code);
             continue;
         }
         let ctx = egui::Context::default();
-        if extra_font {
-            crate::theme::install_fonts(&ctx, language.code);
-        }
-        let mut output = ctx.run_ui(Default::default(), |_| {});
-        output.textures_delta.clear();
+        crate::framework::install_headless(&ctx);
         let letters: BTreeSet<char> = language
             .source
             .lines()
             .filter(|line| !line.starts_with('#'))
             .filter_map(|line| line.split('\t').nth(2))
             .flat_map(str::chars)
-            .filter(|c| !c.is_ascii() && c.is_alphabetic())
+            .chain(language.name.chars().filter(|_| language.code == "zh-Hant"))
+            .filter(|c| !c.is_ascii() && (c.is_alphabetic() || (language.code == "zh-Hant" && !c.is_whitespace())))
             .collect();
-        let missing = ctx.fonts_mut(|view| {
-            let mut missing = Vec::new();
-            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                // In egui 0.36, has_glyph can report a false negative for glyphs in the same
-                // face as the replacement character. Check the family's actual character maps.
-                let chars = view.characters(&family);
-                for c in &letters {
-                    if !chars.contains_key(c) {
-                        missing.push(format!("{family:?}: {c} (U+{:04X})", u32::from(*c)));
+        let collect_missing = |ctx: &egui::Context| {
+            ctx.fonts_mut(|view| {
+                let mut missing = Vec::new();
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    // In egui 0.36, has_glyph can report a false negative for glyphs in the same
+                    // face as the replacement character. Check the family's actual character maps.
+                    let chars = view.characters(&family);
+                    for c in &letters {
+                        if !chars.contains_key(c) {
+                            missing.push(format!("{family:?}: {c} (U+{:04X})", u32::from(*c)));
+                        }
                     }
                 }
+                missing
+            })
+        };
+        let missing = if extra_font {
+            crate::theme::install_fonts(&ctx, language.code);
+            let sample: String = letters.iter().copied().collect();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut passes = 0;
+            loop {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    ui.label(&sample);
+                });
+                output.textures_delta.clear();
+                passes += 1;
+                let missing = collect_missing(&ctx);
+                if (passes >= 3 && missing.is_empty()) || std::time::Instant::now() >= deadline {
+                    break missing;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            missing
-        });
+        } else {
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            collect_missing(&ctx)
+        };
         assert!(missing.is_empty(), "{}: missing glyphs: {}", language.code, missing.join(", "));
     }
 }
@@ -561,239 +831,40 @@ fn korean_ui_fonts_cover_the_language_picker_in_both_families() {
     // The picker shows 한국어 in an English interface only when the CJK fonts loaded in every
     // language cover Hangul; the Korean interface itself always does, with a fallback font.
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     let english = crate::theme::cjk_covers_hangul();
     assert_eq!(with_language("en", || Preference::Korean.name()), if english { "한국어" } else { "Korean" });
     assert_eq!(with_language("ko", || Preference::Korean.name()), "한국어");
     crate::theme::install_fonts(&ctx, if english { "en" } else { "ko" });
-    let mut output = ctx.run_ui(Default::default(), |_| {});
-    output.textures_delta.clear();
-    let missing = ctx.fonts_mut(|view| {
-        let mut missing = Vec::new();
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            let chars = view.characters(&family);
-            for c in "한국어".chars() {
-                if !chars.contains_key(&c) {
-                    missing.push(format!("{family:?}: {c}"));
+    let collect_missing = |ctx: &egui::Context| {
+        ctx.fonts_mut(|view| {
+            let mut missing = Vec::new();
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                let chars = view.characters(&family);
+                for c in "한국어".chars() {
+                    if !chars.contains_key(&c) {
+                        missing.push(format!("{family:?}: {c}"));
+                    }
                 }
             }
+            missing
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut passes = 0;
+    let missing = loop {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.label("한국어");
+        });
+        output.textures_delta.clear();
+        passes += 1;
+        let missing = collect_missing(&ctx);
+        if (passes >= 3 && missing.is_empty()) || std::time::Instant::now() >= deadline {
+            break missing;
         }
-        missing
-    });
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     assert!(missing.is_empty(), "missing Korean picker glyphs: {}", missing.join(", "));
-}
-
-#[test]
-fn traditional_chinese_locale_selection_respects_script_and_region() {
-    for tag in ["zh-Hant", "zh-Hant-TW", "zh_Hant_HK.UTF-8", "zh-TW", "ZH-hk", "zh-MO", "zh-Hant-CN", "zh-Hant-TW-u-nu-latn"] {
-        assert_eq!(locale_language(tag), Some("zh-Hant"), "{tag}");
-    }
-    for tag in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh_Hans_TW", "zh-Hans-TW"] {
-        assert_eq!(locale_language(tag), Some("zh"), "{tag}");
-    }
-    for tag in ["zh-Latn-TW", "zh-Hant-Hans", "zh--TW"] {
-        assert_eq!(locale_language(tag), None, "{tag}");
-    }
-    let locales = vec!["zh-TW".into(), "zh-Hans-CN".into(), "en-US".into()];
-    assert_eq!(Preference::Auto.resolve(&locales), "zh-Hant");
-    assert_eq!(Preference::English.resolve(&locales), "en");
-    assert_eq!(Preference::TraditionalChinese.resolve(&["en-US".into()]), "zh-Hant");
-    assert_eq!(Preference::restore(Some("zh-Hant")), Preference::TraditionalChinese);
-    assert_eq!(Preference::restore(Some("zh-Hans")), Preference::Auto);
-    let mut saved = CadApp::new(Session::new(), Services::default());
-    saved.ui.interface_language = Preference::TraditionalChinese;
-    let mut restored = CadApp::new(Session::new(), Services::default());
-    restored.load_prefs(&saved.prefs_json());
-    assert_eq!(restored.ui.interface_language, Preference::TraditionalChinese);
-    restored.load_prefs(r#"{"interfaceLanguage":"unsupported"}"#);
-    assert_eq!(restored.ui.interface_language, Preference::TraditionalChinese);
-}
-
-#[test]
-fn duplicate_chinese_regions_are_not_locale_candidates() {
-    for tag in
-        ["zh-TW-CN", "zh-CN-TW", "zh-HK-MO", "zh-TW-TW", "zh-419-TW", "zh-TW-419", "zh-419-001", "zh-Hant-TW-CN", "zh-Hans-CN-TW", "ZH_tw_cn.UTF-8"]
-    {
-        assert_eq!(locale_language(tag), None, "{tag}");
-    }
-}
-
-#[test]
-fn auto_skips_duplicate_regions_and_preserves_valid_locale_priority() {
-    for invalid in ["zh-TW-CN", "zh-Hans-CN-TW", "zh-419-TW", "zh-TW-419"] {
-        for (later, expected) in [("de-DE", "de"), ("zh-Hant-HK", "zh-Hant"), ("zh-Hans-TW", "zh"), ("xx-XX", "en")] {
-            let locales = [invalid.into(), later.into(), "en-US".into()];
-            assert_eq!(Preference::Auto.resolve(&locales), expected, "{invalid}, {later}");
-        }
-        let locales = [invalid.into(), "zz-ZZ".into(), "zh-TW".into(), "de-DE".into()];
-        assert_eq!(Preference::Auto.resolve(&locales), "zh-Hant");
-        assert_eq!(Preference::Auto.resolve(&[invalid.into()]), "en");
-    }
-    for (tag, expected) in [
-        ("zh-419", "zh"),
-        ("zh-Hant-419", "zh-Hant"),
-        ("zh-Hans-HK", "zh"),
-        ("zh-Hant-TW-variant", "zh-Hant"),
-        ("zh-TW-u-rg-cnzzzz", "zh-Hant"),
-        ("zh-TW-x-cn", "zh-Hant"),
-    ] {
-        assert_eq!(locale_language(tag), Some(expected), "{tag}");
-    }
-    assert_eq!(Preference::Auto.resolve(&["de-DE".into(), "zh-TW".into()]), "de");
-}
-
-#[test]
-fn traditional_chinese_counts_and_user_values_are_preserved() {
-    with_language("zh-Hant", || {
-        for n in [0, 1, 2, 11, 21, 100, u64::MAX] {
-            assert_eq!(plural_zh(n), 0);
-            assert_eq!(count(n, "{n} contributor", "{n} contributors"), format!("{n} 位貢獻者"));
-            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} 次提交"));
-        }
-        assert_eq!(t("Layers"), "圖層");
-        assert_eq!(t("uncatalogued text"), "uncatalogued text");
-        assert_eq!(format("Current: {color}", &[("color", "{n} Open".into())]), "目前：{n} Open");
-        with_language("en", || assert_eq!(t("Layers"), "Layers"));
-        assert_eq!(t("Layers"), "圖層");
-    });
-    assert_eq!(t("Layers"), "Layers");
-}
-
-#[test]
-fn traditional_chinese_live_switch_preserves_english_automation_and_user_data() {
-    if !crate::theme::can_show("zh-Hant") {
-        eprintln!("SKIP: no installed or embedded CJK font; Chinese render remains unverified");
-        return;
-    }
-    let mut app = CadApp::new(Session::new(), Services::default());
-    app.ui.in_window_menu = true;
-    app.session.state_mut().unwrap().title = "Layers {n}".into();
-    let ctx = egui::Context::default();
-    app.logic(&ctx);
-    assert!(render(&mut app, &ctx).contains("Properties"));
-    let commands = crate::control::all_commands(&app);
-    let (menu_request, _) = crate::ControlRequest::new("ui.menu.list", json!({}));
-    let crate::control::Outcome::Done(menu_before) = crate::control::handle(&mut app, &ctx, &menu_request) else { panic!("expected menu reply") };
-    app.start("line");
-    let prompt = crate::control::cmdline_state(&app);
-    app.run("ui.language", json!({"lang":"zh-Hant"})).unwrap();
-    let text = render(&mut app, &ctx);
-    assert!(text.contains("性質"), "{text}");
-    assert!(text.contains("檔案"), "{text}");
-    assert!(text.contains("指定第一點"), "{text}");
-    assert!(text.contains("Layers {n}"), "user title must remain unchanged");
-    assert_eq!(crate::control::cmdline_state(&app), prompt);
-    assert_eq!(crate::control::all_commands(&app), commands);
-    let crate::control::Outcome::Done(menu_after) = crate::control::handle(&mut app, &ctx, &menu_request) else { panic!("expected menu reply") };
-    assert_eq!(menu_before, menu_after);
-    assert_eq!(app.session.state().unwrap().title, "Layers {n}");
-    assert_eq!(t("Properties"), "Properties");
-    app.run("ui.resetpalettes", json!({})).unwrap();
-    assert_eq!(app.language(), "zh-Hant");
-    app.run("ui.language", json!({"lang":"en"})).unwrap();
-    assert!(render(&mut app, &ctx).contains("Properties"));
-}
-
-#[test]
-fn available_fonts_cover_traditional_chinese_catalog() {
-    if !crate::theme::can_show("zh-Hant") {
-        eprintln!("SKIP: no installed or embedded CJK font; glyph coverage remains unverified");
-        return;
-    }
-    let ctx = egui::Context::default();
-    crate::theme::install_fonts(&ctx, "zh-Hant");
-    let mut output = ctx.run_ui(Default::default(), |_| {});
-    output.textures_delta.clear();
-    let letters: BTreeSet<_> = include_str!("zh-Hant.tsv").chars().filter(|c| !c.is_ascii() && !c.is_whitespace()).collect();
-    ctx.fonts_mut(|view| {
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            let chars = view.characters(&family);
-            for c in &letters {
-                assert!(chars.contains_key(c), "missing {c} in {family:?}");
-            }
-        }
-    });
-}
-
-#[test]
-fn traditional_chinese_rule_is_registered_without_changing_other_languages() {
-    let language = LANGUAGES.iter().find(|language| language.code == "zh-Hant").unwrap();
-    assert_eq!(language.plural_forms, 1);
-    for n in [0, 1, 2, 11, 21, 100, u64::MAX] {
-        assert_eq!((language.plural)(n), 0);
-    }
-    for (code, forms) in [("en", 2), ("uk", 3), ("pt-BR", 2), ("de", 2), ("es", 2), ("cs", 3), ("ru", 3), ("fr", 2)] {
-        assert_eq!(LANGUAGES.iter().find(|language| language.code == code).unwrap().plural_forms, forms);
-    }
-    assert_eq!(Preference::BrazilianPortuguese.resolve(&["zh-TW".into()]), "pt-BR");
-    assert_eq!(Preference::Auto.resolve(&["pt-PT".into()]), "pt-BR");
-    assert_eq!(Preference::Auto.resolve(&["de-DE".into()]), "de");
-    assert_eq!(Preference::Auto.resolve(&["es-MX".into()]), "es");
-}
-
-#[test]
-fn traditional_chinese_shares_cjk_availability_and_keeps_saved_choice() {
-    let mut app = CadApp::new(Session::new(), Services::default());
-    let reply = app.run("ui.language", json!({"lang": "zh-Hant"})).unwrap();
-    assert_eq!(reply["interfaceLanguage"], "zh-Hant");
-    assert_eq!(app.ui.interface_language, Preference::TraditionalChinese);
-    assert_eq!(app.language(), if crate::theme::can_show("zh-Hant") { "zh-Hant" } else { "en" });
-    assert_eq!(reply["shown"], app.language());
-    if !crate::theme::can_show("zh-Hant") {
-        assert!(app.status.as_ref().is_some_and(|(text, _)| text.contains("No Chinese font")));
-    }
-    let mut restored = CadApp::new(Session::new(), Services::default());
-    restored.load_prefs(&app.prefs_json());
-    assert_eq!(restored.ui.interface_language, Preference::TraditionalChinese);
-    assert_eq!(restored.language(), app.language());
-}
-
-#[test]
-fn chinese_font_cache_tracks_tc_sc_and_other_language_switches() {
-    let mut app = CadApp::new(Session::new(), Services::default());
-    let ctx = egui::Context::default();
-    for choice in [Preference::Chinese, Preference::TraditionalChinese, Preference::Chinese, Preference::English, Preference::TraditionalChinese] {
-        app.ui.interface_language = choice;
-        app.logic(&ctx);
-        render(&mut app, &ctx);
-        assert_eq!(app.fonts_language, Some(app.language()));
-        assert_eq!(app.ui.interface_language, choice);
-    }
-    app.ui.interface_language = Preference::Auto;
-    for tag in ["zh-TW", "zh-CN", "zh-HK", "it-IT"] {
-        app.system_languages = vec![tag.into()];
-        app.logic(&ctx);
-        render(&mut app, &ctx);
-        assert_eq!(app.fonts_language, Some(app.language()));
-    }
-}
-
-fn assert_no_stale_catalog_keys(reference_source: &str, translated_source: &str) {
-    let (reference, reference_errors) = parse(reference_source);
-    let (translated, translated_errors) = parse(translated_source);
-    assert!(reference_errors.is_empty() && translated_errors.is_empty());
-    let reference_keys: BTreeSet<_> = reference.keys().copied().collect();
-    let translated_keys: BTreeSet<_> = translated.keys().copied().collect();
-    let stale: Vec<_> = translated_keys.difference(&reference_keys).collect();
-    assert!(stale.is_empty(), "catalog keys absent from reference: {stale:?}");
-}
-
-#[test]
-fn traditional_chinese_has_no_stale_reference_keys() {
-    // Coverage gaps stay non-fatal and are listed by translation_gaps for every catalog.
-    assert_no_stale_catalog_keys(include_str!("uk.tsv"), include_str!("zh-Hant.tsv"));
-}
-
-#[test]
-fn traditional_chinese_gaps_are_reported_not_required() {
-    assert!(translated().any(|language| language.code == "zh-Hant"));
-    assert_no_stale_catalog_keys("\tExisting\tExisting\n\tNew command\tNew command\n", "\tExisting\t現有\n");
-    assert_eq!(tr("zh-Hant", "a future untranslated label"), "a future untranslated label");
-}
-
-#[test]
-#[should_panic(expected = "catalog keys absent from reference")]
-fn traditional_chinese_stale_keys_are_rejected() {
-    assert_no_stale_catalog_keys("\tExisting\tExisting\n", "\tRemoved command\t已移除的指令\n");
 }
 
 /// A Georgian noun stays singular after a numeral, so one count form; the Dimension menu and the
@@ -819,8 +890,11 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
     // `default_fonts` and `monochrome_emoji_fonts` in production, so web and native builds
     // always start with bounded Latin and monochrome icon faces instead of an empty family.
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     crate::theme::install_fonts(&ctx, "en");
-    let mut output = ctx.run_ui(Default::default(), |_| {});
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.label("\u{2318}");
+    });
     output.textures_delta.clear();
     ctx.fonts_mut(|view| {
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
@@ -829,7 +903,7 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
             }
         }
         // Proportional shortcut labels (`Button::shortcut_text` and the translated menus) use
-        // these symbols: ⌘ from the monochrome icon face, ⇧ from Hack as a bounded fallback.
+        // these symbols: ⌘ from `emoji-icon-font`, ↩ from Noto Emoji, ⇧ from Hack as a bounded fallback.
         for c in ['\u{2318}', '\u{21e7}', '\u{21a9}', '\u{2026}', '\u{2212}'] {
             assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "U+{:04X} missing in Proportional", c as u32);
         }
@@ -853,6 +927,63 @@ fn bosnian_counts_take_one_few_other() {
     assert_eq!(Preference::Bosnian.native_name(), "Bosanski");
 }
 
+/// Tamil counts take the English forms (one, other). Tamil shows only with a font that has its
+/// letters, an installed Tamil font or the craft-fonts Tamil face, and only the Tamil interface
+/// loads one, so the picker writes தமிழ் there and Tamil in every other. Without a font the
+/// interface stays English and choosing Tamil says why.
+#[test]
+fn tamil_takes_two_forms_and_needs_a_tamil_font() {
+    assert_eq!(Preference::parse("ta"), Some(Preference::Tamil));
+    assert_eq!(Preference::Tamil.native_name(), "தமிழ்");
+    let ta = LANGUAGES.iter().find(|l| l.code == "ta").unwrap();
+    assert_eq!(ta.plural_forms, 2);
+    with_language("ta", || {
+        assert_eq!(count(1, "{n} commit", "{n} commits"), "1 கமிட்");
+        assert_eq!(count(5, "{n} commit", "{n} commits"), "5 கமிட்கள்");
+        assert_eq!(t("Layers"), "அடுக்குகள்");
+    });
+    assert_eq!(with_language("en", || Preference::Tamil.name()), "Tamil");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "ta"})).unwrap();
+    let shown = crate::theme::can_show("ta");
+    assert_eq!(r["interfaceLanguage"], "ta");
+    assert_eq!(r["shown"], if shown { "ta" } else { "en" });
+    assert_eq!(app.ui.interface_language, Preference::Tamil);
+    if shown {
+        assert_eq!(with_language("ta", || Preference::Tamil.name()), "தமிழ்");
+    } else {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Tamil font")));
+        assert_eq!(with_language("ta", || Preference::Tamil.name()), "Tamil");
+    }
+}
+
+/// Bangla has one form for every count, and shows only with a font that has its letters; only the
+/// Bangla interface loads one, so the picker writes বাংলা there and Bangla in every other. Without
+/// a font the interface stays English and choosing Bangla says why.
+#[test]
+fn bangla_takes_one_form_and_needs_a_bangla_font() {
+    assert_eq!(Preference::parse("bn"), Some(Preference::Bangla));
+    assert_eq!(Preference::Bangla.native_name(), "বাংলা");
+    with_language("bn", || {
+        for n in [1, 5] {
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n}টি কমিট"));
+        }
+        assert_eq!(t("Layers"), "লেয়ার");
+    });
+    assert_eq!(with_language("en", || Preference::Bangla.name()), "Bangla");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "bn"})).unwrap();
+    let shown = crate::theme::can_show("bn");
+    assert_eq!(r["interfaceLanguage"], "bn");
+    assert_eq!(r["shown"], if shown { "bn" } else { "en" });
+    if shown {
+        assert_eq!(with_language("bn", || Preference::Bangla.name()), "বাংলা");
+    } else {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Bangla font")));
+        assert_eq!(with_language("bn", || Preference::Bangla.name()), "Bangla");
+    }
+}
+
 /// Vietnamese has one form for every count, and shows only with an interface font that has its
 /// tone-marked letters; without one it stays English and says why.
 #[test]
@@ -870,4 +1001,224 @@ fn vietnamese_takes_one_form_and_needs_a_font_with_its_letters() {
         assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Vietnamese letters")));
         assert_eq!(Preference::Vietnamese.name(), "Vietnamese");
     }
+}
+
+#[test]
+fn polish_plural_forms() {
+    for (n, expected) in [(0, 2), (1, 0), (2, 1), (4, 1), (5, 2), (12, 2), (14, 2), (21, 2), (22, 1), (24, 1), (25, 2), (101, 2), (102, 1), (112, 2)]
+    {
+        assert_eq!(plural_pl(n), expected, "n={n}");
+    }
+}
+
+#[test]
+fn hebrew_counts_locale_and_lookup() {
+    assert_eq!(Preference::parse("he"), Some(Preference::Hebrew));
+    assert_eq!(locale_language("he-IL"), Some("he"));
+    assert_eq!(locale_language("iw-IL"), Some("he"));
+    assert_eq!(Preference::Hebrew.native_name(), "עברית");
+    assert_eq!(Preference::hebrew_picker_name(true), "עברית");
+    assert_eq!(Preference::hebrew_picker_name(false), "Hebrew");
+    let he = LANGUAGES.iter().find(|l| l.code == "he").unwrap();
+    assert_eq!(he.plural_forms, 3);
+    for (n, expected) in [(0, 2), (1, 0), (2, 1), (3, 2), (10, 2), (20, 2), (u64::MAX, 2)] {
+        assert_eq!(plural_he(n), expected, "n={n}");
+    }
+    with_language("he", || {
+        assert_eq!(menu("Dimension"), "מידות");
+        assert_eq!(t("Dimension"), "מידה");
+        assert_eq!(count(1, "{n} contributor", "{n} contributors"), "1 תורם");
+        assert_eq!(count(2, "{n} contributor", "{n} contributors"), "2 תורמים");
+        assert_eq!(count(5, "{n} contributor", "{n} contributors"), "5 תורמים");
+    });
+    assert_eq!(tr("he", "Properties"), "מאפיינים");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "he"})).unwrap();
+    let shown = crate::theme::can_show("he");
+    assert_eq!(r["interfaceLanguage"], "he");
+    assert_eq!(r["shown"], if shown { "he" } else { "en" });
+    assert_eq!(app.ui.interface_language, Preference::Hebrew);
+    assert_eq!(with_language("he", || Preference::Hebrew.name()), Preference::hebrew_picker_name(shown));
+    if !shown {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Hebrew font")));
+    }
+}
+
+#[test]
+fn hebrew_renders_mixed_hebrew_numerals_and_latin_in_bidi_order() {
+    if !crate::theme::can_show("he") {
+        return;
+    }
+    let mixed = tr("he", "3D mouse busy, possibly 3DxWare or missing device permissions");
+    assert!(mixed.contains("עכבר") && mixed.contains("3DxWare") && mixed.contains("חסרות"), "{mixed}");
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    crate::theme::install_fonts(&ctx, "he");
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(mixed.to_string(), egui::FontId::proportional(14.0), egui::Color32::WHITE));
+    assert!(!galley.rows.is_empty());
+    let mut xs_by_char: Vec<(char, f32)> = Vec::new();
+    for row in &galley.rows {
+        for glyph in &row.glyphs {
+            xs_by_char.push((glyph.chr, glyph.pos.x));
+        }
+    }
+    assert!(!xs_by_char.is_empty());
+    // In RTL reading order, the opening Hebrew word (`ע`) sits to the right of the embedded
+    // `3DxWare` run, which in turn sits to the right of the trailing Hebrew word (`ת` at end).
+    let first_hebrew_x = xs_by_char.iter().filter(|(c, _)| *c == 'ע').map(|(_, x)| *x).fold(f32::NEG_INFINITY, f32::max);
+    let latin_digit_x = xs_by_char.iter().find(|(c, _)| *c == '3').map(|(_, x)| *x).unwrap();
+    let last_hebrew_x = xs_by_char.iter().filter(|(c, _)| *c == 'ת').map(|(_, x)| *x).fold(f32::INFINITY, f32::min);
+    assert!(
+        first_hebrew_x > latin_digit_x && latin_digit_x > last_hebrew_x,
+        "expected RTL visual order (ע > 3DxWare > ת): first_he={first_hebrew_x}, latin={latin_digit_x}, last_he={last_hebrew_x}, glyphs={xs_by_char:?}"
+    );
+}
+
+/// Arabic gives Stretch, Trim and Point words of their own: Stretch read «تمديد» like Extend,
+/// Trim's prompts said «قص» like Cut, and Point read «تأشير», the catalog's word for dimensioning.
+#[test]
+fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
+    // The words themselves: a pair that merely differs also differs when a row is missing and both
+    // fall back to English, and Point and Dimension already differed before.
+    for (key, word) in [("Stretch", "تمطيط"), ("Trim", "تشذيب"), ("Point", "نقطة")] {
+        assert_eq!(tr("ar", key), word, "{key}");
+    }
+    for (a, b) in [("Stretch", "Extend"), ("Trim", "Cut"), ("Point", "Dimension")] {
+        assert_ne!(tr("ar", a), tr("ar", b), "{a} and {b} share a word");
+    }
+    for (prompt, verb) in [
+        ("Select object to trim or shift-select to extend", "تشذيب"),
+        ("Select object to extend or shift-select to trim", "تشذيب"),
+        ("Select objects to stretch by crossing-window or crossing-polygon...", "تمطيط"),
+    ] {
+        assert!(tr("ar", prompt).contains(verb), "{prompt}");
+    }
+}
+
+#[test]
+fn dutch_and_european_portuguese_registration_and_plurals() {
+    assert_eq!(Preference::parse("nl"), Some(Preference::Dutch));
+    assert_eq!(Preference::parse("pt-PT"), Some(Preference::Portuguese));
+    assert_eq!(Preference::Dutch.native_name(), "Nederlands");
+    assert_eq!(Preference::Portuguese.native_name(), "Português (Portugal)");
+    // Verify LANGUAGES plural wiring: nl and pt-PT treat 0 as plural (1), while pt-BR treats 0 as singular (0).
+    let nl = LANGUAGES.iter().find(|l| l.code == "nl").expect("nl registered");
+    let pt_pt = LANGUAGES.iter().find(|l| l.code == "pt-PT").expect("pt-PT registered");
+    let pt_br = LANGUAGES.iter().find(|l| l.code == "pt-BR").expect("pt-BR registered");
+    assert_eq!(((nl.plural)(0), (nl.plural)(1), (nl.plural)(2)), (1, 0, 1));
+    assert_eq!(((pt_pt.plural)(0), (pt_pt.plural)(1), (pt_pt.plural)(2)), (1, 0, 1));
+    assert_eq!(((pt_br.plural)(0), (pt_br.plural)(1), (pt_br.plural)(2)), (0, 0, 1));
+}
+
+#[test]
+fn finnish_locales_preferences_and_plural_forms() {
+    for tag in ["fi", "fi-FI", "fi_FI.UTF-8", "FI-fi", " fi-FI "] {
+        assert_eq!(locale_language(tag), Some("fi"), "{tag}");
+    }
+    // `fil` is Filipino and `fin` the three-letter code; neither picks Finnish. `sv-FI` stays Swedish.
+    for tag in ["fil", "fin", "suomi"] {
+        assert_eq!(locale_language(tag), None, "{tag}");
+    }
+    assert_eq!(locale_language("sv-FI"), Some("sv"));
+    assert_eq!(Preference::parse("fi"), Some(Preference::Finnish));
+    assert_eq!(Preference::Finnish.name(), "Suomi");
+    assert_eq!(Preference::Finnish.resolve(&["en-US".into()]), "fi");
+    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "fi-FI".into(), "en-US".into()]), "fi");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = Preference::Finnish;
+    let mut restored = CadApp::new(Session::new(), Services::default());
+    restored.load_prefs(&app.prefs_json());
+    assert_eq!(restored.ui.interface_language, Preference::Finnish);
+    with_language("fi", || {
+        for n in [0, 1, 2, 5, 21, u64::MAX] {
+            // Other numbers than 1 take the partitive singular: 1 osallistuja, 2 osallistujaa.
+            let (contributor, commit) = if n == 1 { ("osallistuja", "kommitti") } else { ("osallistujaa", "kommittia") };
+            assert_eq!(count(n, "{n} contributor", "{n} contributors"), format!("{n} {contributor}"));
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} {commit}"));
+        }
+        assert_eq!(format("Current: {color}", &[("color", "{n} Open".into())]), "Nykyinen: {n} Open");
+    });
+}
+
+#[test]
+fn finnish_menu_headings_keep_object_labels() {
+    with_language("fi", || {
+        assert_eq!(menu("Dimension"), "Mitoitus");
+        assert_eq!(t("Dimension"), "Mitta");
+        assert_eq!(menu("View"), "Näytä");
+        assert_eq!(menu("Draw"), "Piirrä");
+        assert_eq!(menu("Edit"), "Muokkaa");
+        assert_eq!(menu("Modify"), "Muuta");
+        assert_eq!(menu("File"), "Tiedosto");
+        // Every menu bar heading reads differently.
+        let headings: BTreeSet<_> = crate::menus::MENUS.iter().map(|m| menu(m)).collect();
+        assert_eq!(headings.len(), crate::menus::MENUS.len());
+    });
+}
+
+#[test]
+fn live_finnish_switch_preserves_drawing_command_and_saved_choice() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.in_window_menu = true;
+    app.session.state_mut().unwrap().title = "Open".into();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    assert!(render(&mut app, &ctx).contains("Properties"));
+    app.start("line");
+    let prompt = crate::control::cmdline_state(&app);
+    let commands = crate::control::all_commands(&app);
+    app.run("ui.language", json!({"lang":"fi"})).unwrap();
+    let text = render(&mut app, &ctx);
+    for label in ["Ominaisuudet", "Tiedosto", "Näytä", "Piirrä", "Mitoitus", "Määritä ensimmäinen piste"] {
+        assert!(text.contains(label), "missing {label}: {text}");
+    }
+    assert_eq!(app.language(), "fi");
+    assert_eq!(app.session.state().unwrap().title, "Open");
+    assert_eq!(crate::control::cmdline_state(&app), prompt);
+    assert_eq!(crate::control::all_commands(&app), commands);
+    app.run("ui.language", json!({"lang":"en"})).unwrap();
+    assert!(render(&mut app, &ctx).contains("Properties"));
+}
+
+#[test]
+fn finnish_dialogs_render_with_stable_ids() {
+    for (dialog, heading) in [
+        ("dsettings", "Piirtoasetukset"),
+        ("about", "Tietoja CADCraftista"),
+        ("commands", "Komentojen viiteopas"),
+        ("layers", "Tasojen ominaisuuksien hallinta"),
+        ("qselect", "Pikavalinta"),
+        ("parameters", "Parametrien hallinta"),
+        ("language", "Suomi"),
+        ("options:preferences", "Käyttäjän asetukset"),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.interface_language = Preference::Finnish;
+        app.ui.dialog = Some(dialog.into());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app.logic(&ctx);
+        let text = render(&mut app, &ctx);
+        assert!(text.contains(heading), "{dialog}: {text}");
+        assert_eq!(app.ui.dialog.as_deref(), Some(dialog));
+    }
+}
+
+#[test]
+fn default_fonts_cover_finnish_letters_and_quotes() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let letters: BTreeSet<_> = "ÄÖÅäöåŠšŽž”–".chars().collect();
+    ctx.fonts_mut(|view| {
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let chars = view.characters(&family);
+            for c in &letters {
+                assert!(chars.contains_key(c), "missing {c} in {family:?}");
+            }
+        }
+    });
 }

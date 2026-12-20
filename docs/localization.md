@@ -1,18 +1,17 @@
 # Interface languages
 
 Choose **Edit → Interface Language** and select **Auto (system language)**, **English**,
-**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **繁體中文**, **Italiano**, **한국어** (Korean), **Svenska** (Swedish), **العربية** (Arabic), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), or **Tiếng Việt** (Vietnamese).
+**Українська**, **Português (Brasil)**, **Deutsch**, **Español**, **Čeština** (Czech), **Русский**, **Français**, **简体中文**, **繁體中文**, **Italiano**, **한국어** (Korean), **Svenska** (Swedish), **العربية** (Arabic), **עברית** (Hebrew), **Magyar** (Hungarian), **Türkçe** (Turkish), **Ελληνικά** (Greek), **Bosanski** (Bosnian), **ქართული** (Georgian), **Tiếng Việt** (Vietnamese), **தமிழ்** (Tamil), **Nederlands** (Dutch), **Português (Portugal)** (European Portuguese), **Suomi** (Finnish), or **বাংলা** (Bangla).
 The interface updates without restarting, including the native macOS menus.
 The choice is saved with the other interface preferences (`cadcraft.prefs`, beside the theme):
 eframe storage on the desktop, browser local storage on the web. Installations without a saved
 choice use Auto.
 
 Auto uses the first supported language in the operating system's preferred locales, or the
-browser's `navigator.languages` on the web. BCP 47 and POSIX tags select their primary language:
+browser's `navigator.languages` on the web. BCP 47 and POSIX tags match an exact `<language>-<region>` catalog first (e.g. `pt-PT`) and otherwise select their primary language:
 `uk-UA` → `uk`, `de_AT.UTF-8` → `de`, `es-MX` → `es`, `pt_BR.UTF-8` → `pt-BR`,
 `cs-CZ` and `cs_CZ.UTF-8` → `cs`, `it-IT` and `it_CH.UTF-8` → `it`, `ko-KR` and `ko_KR.UTF-8` → `ko`,
-`sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`. For Chinese, explicit script wins over region: `zh-TW` and `zh-HK` → `zh-Hant`,
-`zh-Hant` → `zh-Hant`, while `zh-Hans-TW` and bare `zh` → `zh`. Unsupported languages fall back to English.
+`sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `he-IL` and `iw-IL` → `he`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`, `ta-IN`, `ta-LK` and `ta_IN.UTF-8` → `ta`, `bn-BD`, `bn-IN` and `bn_BD.UTF-8` → `bn`, `fi-FI` and `fi_FI.UTF-8` → `fi`, `nl-NL`, `nl-BE` and `nl_NL.UTF-8` → `nl`, `pt-PT`, `pt_PT.UTF-8` and `pt-Latn-PT` → `pt-PT` (extension/private-use tags like `pt-x-pt` fall back to `pt-BR`). Until CADCraft embeds the `nl` and `pt-PT` catalogs from `storytold/craft-i18n`, `Auto` skips empty catalogs so existing translated fallbacks stay intact (`nl-NL, de-DE` → `de`; `pt-PT` → `pt-BR`), while explicitly selecting `nl` or `pt-PT` saves the preference and displays English.
 Set `CADCRAFT_LOCALE=cs-CZ` to override the desktop's locale for a launch.
 An explicit saved language choice takes precedence over that override.
 
@@ -23,8 +22,16 @@ Automation can select the language through the existing control channel:
 ```
 
 The `ui.set` method also accepts `{"interfaceLanguage":"cs"}`. Supported values are `auto`,
-`en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-Hant`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, and `vi`; invalid values are rejected without changing the current
+`en`, `uk`, `pl`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-Hant`, `it`, `ko`, `sv`, `ar`, `he`, `hu`, `tr`, `bs`, `el`, `ka`, `vi`, `ta`, `nl`, `pt-PT`, `fi`, and `bn`; invalid values are rejected without changing the current
 selection. Resetting palettes keeps the language choice.
+
+## 繁體中文（`zh-Hant`）
+
+自動選擇時，`zh-TW`、`zh-HK`、`zh-MO` 與 `zh_TW.UTF-8` 使用繁體中文。明確指定的書寫系統優先於地區，例如 `zh-Hant-CN` 使用繁體中文，`zh-Hans-TW` 沿用 `zh`。擴充和私用子標籤不影響判斷。地區重複或書寫系統無法辨識時，改查下一個語系。儲存偏好、`ui.language` 及 `ui.set` 一律使用 `zh-Hant`。
+
+譯表採臺灣工程製圖用語，區分選單標題與一般標籤。指令、可輸入的關鍵字、圖層名稱、圖面文字與自動化介面保留原值。數量詞使用單一形式。缺少譯文時顯示原文，執行 `cargo xtask i18n` 可列出缺漏。
+
+桌面版優先選用可涵蓋譯表的繁中字型，例如微軟正黑體、蘋方或 Noto Sans CJK TC。網頁版須在建置時內嵌足以顯示繁體中文的字型。缺字時保留偏好並顯示英文。
 
 ## Translation coverage
 
@@ -34,11 +41,19 @@ dialogs, and the About window's controls. The command reference can be searched 
 command ID, English label, or translated label. A missing entry falls back to English and
 never fails a build; `cargo xtask i18n` (a step of `cargo xtask ci`) lists each language's.
 
-Czech has 1,215 catalog rows (counted 2026-10-24), covering the reference catalog and every marked UI
-literal when it landed, including Options. Four `menu` entries distinguish menu headings from object/command
+Czech has 1,672 catalog rows (counted 2026-11-28), including the Dimension Style Manager,
+dimension and text properties, unit formats and arrowheads, and 19 later strings for the Array
+dialog, the update and right-click option hints, the unsaved-changes prompt, and Unnamed. Four `menu` entries distinguish menu headings from object/command
 labels: **Zobrazení / Pohled**, **Kreslení / Kreslit**, **Kótování / Kóta**, and **Modifikace / Upravit**.
 The translation is AI-assisted work by @Losminek, reviewed against Czech desktop and CAD UI
 conventions and an independent review pass; it has not yet been proofread by a native speaker.
+
+Russian has 2,277 catalog rows (counted 2026-12-08). The original catalog was contributed by
+@pechnikov2026-star; this update adds the remaining rows, Linux desktop, AppStream and MIME
+strings, and 15 later UI labels (the Array dialog, and the update and right-click option hints).
+Five `menu` entries are present, Edit among them for the macOS menu bar. Wording corrections from @JaffarSk24 on #2296 are included,
+and @JaffarSk24, a native speaker, has since proofread the added rows. The catalog writes е, not ё.
+
 
 Korean has **1,235 rows**: 1,229 ordinary labels, four contextual menu headings, and
 two single-form count templates. It covers the union of the existing catalogs, including
@@ -65,16 +80,27 @@ a count takes one form because a Hungarian numeral is followed by the singular. 
 was written from the meaning of CADCraft's English strings; no other product's localization was
 used as a source. It has not yet been proofread by an independent native speaker.
 
-Turkish has **1,330 rows**: the union of the existing catalogs, four contextual menu headings
-(**Ölçülendirme** for the Dimension menu, **Ölçü** for the object) and two single-form count
-templates, since a Turkish noun stays singular after a number ("3 commit"). No marked UI literal
+Turkish has **2,248 rows** (2,242 ordinary labels, four contextual menu headings —
+**Ölçülendirme** for the Dimension menu, **Ölçü** for the object — and two single-form count
+templates, since a Turkish noun stays singular after a number, "3 commit"). No marked UI literal
 falls back to English. Prompts read "… girin" for Enter and "… belirtin" for Specify, and clickable
 keywords (`Top`, `Zero`, `Bottom`, `_tan to`, `nX`/`nXP`) keep the spelling the engine accepts.
-The translation is original, AI-assisted work by @ogzhnklvz, written from the English strings with
-Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
-Görünüm Penceresi); the running app was reviewed by a native speaker, and line-by-line
-proofreading is still to do. The bundled
-egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
+The original catalog is AI-assisted work by @ogzhnklvz, written from the English strings
+with Turkish desktop-CAD vocabulary (Katman, Tarama, Yuvarlatma, Pah, Öteleme, Nesne Kenetleme,
+Görünüm Penceresi); the running app for that original catalog was reviewed by a native speaker, and
+line-by-line proofreading is still to do. The 870 additional rows added in #3291 are original,
+AI-assisted translations by @HolyZephyros written from CADCraft's English strings (no other catalog
+or proprietary localization used as a source) and have not yet been reviewed by a native speaker.
+The bundled egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
+
+Finnish has 1,889 catalog rows: the union of the existing catalogs, including the Ukrainian
+reference, four contextual menu headings and two count templates. Its plural rule is `one|other`
+like English; after any number but 1 Finnish uses the partitive singular (`1 osallistuja`,
+`2 osallistujaa`). The menu headings **Muokkaa** (Edit) and **Muuta** (Modify) are kept apart, and
+**Mitoitus** heads the Dimension menu while a dimension object is **Mitta**. A Finnish system
+locale (`fi-FI`) selects Finnish; `sv-FI` keeps Swedish. The bundled fonts cover `ÄÖÅäöå` and
+`ŠšŽž`. The translation is AI-assisted (Claude Code), written from the English strings in
+ordinary Finnish CAD vocabulary; it has not yet been proofread line by line.
 
 Drawing titles, layer/layout/block/style names, parameter names and expressions, text in a
 drawing, and command-line input are user data and retain their original spelling. Clickable
@@ -89,12 +115,14 @@ The bundled egui fonts cover Ukrainian (`Ґґ Єє Іі Її`), German (`ÄÖÜ 
 The translations add no font assets and work on the web without system fonts.
 
 Korean needs a font that covers **every Hangul character in its catalog** and the language
-picker label. The CJK font loaded in every language (Noto Sans CJK, Microsoft YaHei, PingFang)
-usually covers Hangul already, and then nothing more is loaded. Otherwise, only when Korean is
-chosen, desktop builds look for a `Hang`/`Kore` face from the optional `CRAFT_FONTS_DIR` input,
-then installed fonts: Malgun Gothic/Gulim on Windows, Apple SD Gothic Neo/AppleGothic on macOS,
-and Nanum Gothic or Noto CJK on Linux/FreeBSD. Collection faces are checked individually, and
-file reads/face scans are bounded. No system fonts or new font assets are redistributed.
+picker label. Installing the interface fonts loads no CJK or Hangul face up front; the on-demand
+loader adds a face for a script the first time a character of it is drawn, in any interface
+language. The CJK font (Noto Sans CJK, Microsoft YaHei, PingFang) usually covers Hangul already,
+and then nothing more is needed. Otherwise the Korean gate looks for a `Hang`/`Kore` face from the
+optional `CRAFT_FONTS_DIR` input, then installed fonts: Malgun Gothic/Gulim on Windows, Apple SD
+Gothic Neo/AppleGothic on macOS, and Nanum Gothic or Noto CJK on Linux/FreeBSD. Collection faces
+are checked individually, and file reads/face scans are bounded. No system fonts or new font
+assets are redistributed.
 
 Web builds cannot read installed fonts and embed no Korean face (to stay within hosting size
 limits), so the web interface stays English when Korean is chosen. Without a font covering the
@@ -145,6 +173,65 @@ then shows **ქართული**. A build without that face keeps the saved 
 in English, names the language **Georgian** in the picker, and the language command reports that a
 Georgian font is needed.
 
+## Tamil (`ta`) interface
+
+Tamil has **1,507 rows**: 1,505 ordinary labels and two count templates with one and other forms
+(**1 கமிட்**, **5 கமிட்கள்**). Menu headings take their ordinary translation, so there are no `menu`
+rows, and no marked UI literal falls back to English. 1,289 rows come from the Tamil CADCraft and
+shared catalogs in [storytold/craft-i18n](https://github.com/storytold/craft-i18n) (`locales/ta/`),
+reviewed there for language and terminology by native speakers; the other 218 (newer strings: the
+Hatch and Gradient dialog, dynamic blocks, selection and grip options, command aliases, plot
+settings, drawing units and save warnings) are AI-assisted. Native speakers Radhika and Mohan Raj
+reviewed the whole Tamil interface in the running app on 2026-11-14. Commands use the
+imperative (**சேமி**, **திற**); prompts read "… குறிப்பிடவும்" for Specify, "… உள்ளிடவும்" for
+Enter and "… தேர்ந்தெடுக்கவும்" for Select. The vocabulary is ordinary Tamil drafting language:
+அடுக்கு (layer), தொகுதி (block), பரிமாணம் (dimension), கோட்டு நிரப்பு (hatch), தளவமைப்பு
+(layout), காட்சிப்புலம் (viewport), பிடிப்புள்ளி (grip), வெளிப்புறக் குறிப்பீடு (xref). Command
+IDs, keywords the engine accepts and product and format names (DXF, PDF, AutoLISP) keep their
+spelling. No other product's localization was consulted.
+
+egui's bundled faces have no Tamil letters. The Tamil interface loads an installed Tamil font whose
+first face has every Tamil letter the catalog uses (Nirmala UI or Latha on Windows, Tamil Sangam MN
+or Tamil MN on macOS, Noto Sans Tamil, Lohit Tamil or Samyak Tamil on Linux), or the craft-fonts
+Noto Sans Tamil (`Taml`) face when a build embeds it; the web build keeps that face among its
+embedded ones. egui shapes the text with HarfRust, so vowel signs take their places around the
+consonant. Only the Tamil interface installs that Tamil font up front, so the picker shows **தமிழ்**
+there and **Tamil** in every other language (other interfaces load a Tamil face on demand only when
+Tamil text is drawn). Without a Tamil font the saved `ta` choice is kept, the
+interface stays in English, and the language command reports that a Tamil font is needed.
+
+## Bangla (`bn`) interface
+
+Bangla has **2,227 rows**: 2,221 ordinary labels, four contextual `menu` headings and two count
+templates with one form (**1টি কমিট**, **5টি কমিট**). It started from the Bangla CADCraft and shared
+catalogs in [storytold/craft-i18n](https://github.com/storytold/craft-i18n) (`locales/bn/`); the
+wording was then revised throughout and 867 missing rows were written, AI-assisted, with
+@sarwar-uddin, a native speaker, choosing the vocabulary and checking it
+in the running app on 2026-12-18. It has not been proofread line by line.
+No other product's localization was consulted.
+
+The wording is easy, everyday Bangla. Words for tools and commands that people say in English are
+written in Bangla letters: লেয়ার (layer), ডাইমেনশন (dimension), ট্রিম (trim), সেভ (save), এডিট
+(edit). Everyday words stay Bangla: বৃত্ত (circle), চাপ (arc), কোণ (angle), মুছুন (delete). Prompts
+read "… দিন" for Specify, "… লিখুন" for Enter and "… নির্বাচন করুন" for Select. Keywords the engine
+accepts, numbers to type, 2D and 3D, and product and format names keep their spelling.
+
+As for Tamil, the Bangla interface loads an installed font whose first face has every Bangla letter
+the catalog uses (Nirmala UI or Vrinda on Windows, Kohinoor Bangla, Bangla Sangam MN or Bangla MN on
+macOS, Noto Sans Bengali or Lohit Bengali on Linux), or the craft-fonts `Beng` face when a build
+embeds it, and the picker shows **বাংলা** there and **Bangla** in every other language. Without such a
+font the saved `bn` choice is kept, the interface stays in English, and the language command reports
+that a Bangla font is needed. The web build embeds no Bangla face, so there the command points to the
+desktop app instead.
+
+## Hebrew (`he`) interface
+
+Hebrew has **1,887 rows**: **1,881** ordinary labels, **4** contextual `menu` headings (**מידות / מידה** for Dimension, **שינוי / עריכה** for Modify, plus **ציור** for Draw and **תצוגה** for View), and **2** integer-count `@plural` templates using CLDR 3-form Hebrew pluralization (`one|two|other`). It accepts `he`, `he-*`, and legacy `iw` / `iw-*` locale tags. Commands use Hebrew action/construct nouns, instructions use gender-neutral impersonal forms, and command IDs, clickable keywords, technology/product names, and user data stay unchanged. CADCraft keeps its existing left-to-right shell layout (matching Arabic `ar`), while `egui` shapes inline bidirectional Hebrew/numeral/Latin text.
+
+The translations are original, clean-room, AI-assisted work written from the plain meaning of CADCraft's English strings; no other product's localization was consulted. **1,444** rows come from [storytold/craft-i18n#42](https://github.com/storytold/craft-i18n/pull/42) (`locales/he/common.tsv` and `locales/he/cadcraft.tsv`, revision `fdff86e3`, by @hrb9 with additional CADCraft rows by @nocturney with ChatGPT), and **443** additional CADCraft rows were written by @hrb9. Terminology and the running app were reviewed by @hrb9 (a native Hebrew speaker); independent line-by-line proofreading by a second native speaker remains pending.
+
+egui's bundled faces have no Hebrew letters. Desktop builds search for an installed Hebrew font whose first matching face covers `"עברית"` and every Hebrew letter in `he.tsv` (macOS `SFHebrew.ttf`, `ArialHB.ttc`, `Raanana.ttc`, `Arial.ttf`; Windows `segoeui.ttf`, `tahoma.ttf`, `arial.ttf`, `david.ttf`; Linux/BSD Noto Sans Hebrew, DejaVu Sans, FreeSans), or load a `Hebr` face from the optional `CRAFT_FONTS_DIR` build input when embedded. That validated face loads in every interface language so the language picker shows **עברית**; without a usable Hebrew font, the saved `he` choice is kept, the interface stays in English, the picker shows **Hebrew**, and the language command reports that a Hebrew font is needed.
+
 ## Adding translations
 
 The implementation follows the display-time catalog pattern used by
@@ -181,69 +268,3 @@ The implementation follows the display-time catalog pattern used by
 
 Translations are original work under `MIT OR Apache-2.0`, written from the meaning of
 CADCraft's English strings. Do not copy proprietary localization resources.
-
-## Traditional Chinese prototype (zh-Hant)
-
-The additional **繁體中文** choice uses the saved/control code `zh-Hant`. Explicit choice
-wins over the system locale. Auto recognizes `zh-Hant` and unscripted `zh-TW`, `zh-HK`,
-`zh-MO`, including underscore/POSIX forms. The choice uses the existing cadcraft.prefs storage; no separate legacy storage key is added. An explicit `Hans` or another script wins over
-region and does not select Traditional Chinese; bare `zh` and explicit `Hans` select Simplified Chinese (`zh`). BCP 47
-extensions do not change script selection.
-
-For the 2026-11-06 local repair integrating PR head `e7c9802` with the fixed upstream
-base `8e899eef6322288409d7f7b4f50b7a5f80f479be`, the Traditional Chinese catalog has
-1,353 rows against 1,382 Ukrainian reference rows: 29 reference-key fallbacks and
-0 stale keys. The integrated registry has 21 preferences and 20 languages.
-Of the original key/value pairs, 1,343 are unchanged; 10 keys receive the necessary
-upstream prompt-key migration, removing only the trailing ` or` and its translated
-`，或`. Four obsolete long-key rows duplicate existing short-key translations and are
-removed. All seven supplemental rows from @icec8c8 remain verbatim; no translation
-is added. These counts describe this fixed integration, not future upstream versions.
-
-Historical snapshot against upstream `7cee285` (snapshot date not established):
-1,357 catalog entries after the seven supplemental entries, 1,368 Ukrainian reference
-entries and 11 reference-key fallbacks. This is historical, not the repaired catalog's
-current coverage. Neither snapshot establishes complete interface coverage. The earlier
-integration from `b275021` to `9bfecc7` added 29 keys and removed the obsolete `WCS ⌄`
-key, increasing the catalog from 1322 to 1350 entries. Commands, accepted English
-keywords, CLI/MCP/control labels, drawing text and user names retain their source spelling.
-Traditional Chinese count entries have one plural form.
-
-Traditional Chinese prefers readable Microsoft JhengHei on Windows and Noto Sans CJK TC
-single-face OTF candidates on Linux/FreeBSD, then falls back to the existing generic CJK font.
-Unreadable, empty or oversized Traditional and generic CJK candidates are skipped. Other interfaces retain their
-existing system-font choices. On macOS, PingFang collections are scanned for the `PingFang TC` family name;
-the discovered face index is passed to egui rather than assuming a fixed collection order.
-Unreadable collections or collections without that family retain the generic fallback.
-This selection logic has portable synthetic tests; installed PingFang rendering still needs
-macOS validation. All embedded CJK faces remain available. The Traditional
-interface orders Hant faces first, while Simplified Chinese orders Hans faces first.
-The availability gate accepts installed CJK fonts or embedded Hans/Hant faces, including
-web builds made with CRAFT_FONTS_DIR. Without either, English is shown while the saved
-Chinese preference remains intact. No font files are added by this contribution.
-
-Regression tests cover script/region selection, saved preferences, plural templates,
-unchanged automation/user data, font ordering and stale reference keys. Missing translations
-remain non-fatal and are reported by `translation_gaps` through `cargo xtask i18n`.
-The 2026-11-06 local repair received static source/catalog and documentation checks only; no
-automated or simulated repository tests were run. Compilation, cargo xtask ci,
-Rust/cargo execution, official CI, GUI, native/embedded-font rendering, DPI, layout
-and persistence remain unverified here.
-The shared glyph test installs CJK fonts for `zh-Hant`; without an available font it
-prints a skip message and leaves glyph coverage unverified. Existing dedicated glyph
-and live-switch tests can also return early without CJK fonts, so a passing test count
-alone does not establish that Chinese rendering was exercised.
-
-In [PR #529's supplemental proposal](https://github.com/storytold/cadcraft/pull/529#issuecomment-6360828340),
-@icec8c8 reports Windows/Rust 1.99.0/MSVC validation of `8314bfb` plus the original patch
-(SHA-256 `5f8cdf1087ea7a797e7dfb7af04c4f3e110186067eb622234ff388dbb003765a`):
-23 i18n tests, a separately executed gap report, seven CI stages and a native Options
-screenshot review. These are contributor-reported historical results, not independently
-reproduced here or official CI results for this integration.
-
-Upstream already fixed the Unix-only `walk` test usage and retains the unconditional
-extreme-day calendar calculation assertion. The end-to-end `SystemTime` assertion for
-`u64::MAX / 2` seconds runs only where `checked_add` can represent it; otherwise that
-path is not validated. This supplement does not change those upstream tests.
-Original catalog attribution credits @rg147258; the seven additional entries by
-@icec8c8 are AI-assisted English-source translations under MIT OR Apache-2.0.
