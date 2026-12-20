@@ -2568,3 +2568,19 @@ menu	View	檢視
 	Which paper units?	使用哪一種紙張單位？
 	Which plot area?	要輸出哪個區域？
 	Which shade plot setting?	使用哪一種彩現出圖設定？
+
+# 選項頁籤及繪圖、建模工具群組的無障礙名稱。
+	AI Agents	AI 代理程式
+	Block options	圖塊選項
+	Dimension options	標註選項
+	Draw options	繪圖選項
+	Hatch options	剖面線選項
+	Leader options	引線選項
+	Modify options	修改選項
+	Parametric options	參數式選項
+	Table options	表格選項
+	Text options	文字選項
+	Primitives options	基本幾何體選項
+	Solid options	實體選項
+	Boolean options	布林選項
+	View options	檢視選項

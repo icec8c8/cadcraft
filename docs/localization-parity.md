@@ -57,7 +57,7 @@ plus native review by a human; extending the catalog to the remaining English-on
 |---|---|---|---|---|---|---|---|
 | English | en | source (100%) | 100% (help is a command reference, not AutoCAD-sized help) | Latin: yes | n/a | full | — |
 | Simplified Chinese | zh-Hans | 1,337 catalog rows; 84 strings fall back to English | partial | CJK glyphs render via the CJK interface fonts loaded in every language (#861); IME fixes pending (#668); no vertical text | contributed by @mayloglog (#684); no native review recorded | partial | 2–4 h + native review |
-| 繁體中文 | zh-Hant | 2,553 筆，含 5 個選單標題及 2 個數量樣板 | 選單、指令提示、性質、選項與對話框 | 桌面版檢查字型涵蓋範圍，網頁版需內嵌字型 | 整合 #529 與 #3990，經 AI 協助校訂 | 缺少適用字型時顯示英文 | 獨立人工校閱及跨平臺輸入法測試 |
+| 繁體中文 | zh-Hant | 2,567 筆，含 5 個選單標題及 2 個數量樣板 | 選單、指令提示、性質、選項與對話框 | 桌面版檢查字型涵蓋範圍，網頁版需內嵌字型 | 整合 #529 與 #3990，經 AI 協助校訂 | 缺少適用字型時顯示英文 | 獨立人工校閱及跨平臺輸入法測試 |
 | Spanish | es | 1,243 catalog rows; 115 strings fall back to English | dialogs and tooltips yes | Latin: yes | contributed by @PedroGuille (#610) and extended by @diegozpy (#680); no native review recorded | partial | 1–2 h |
 | Hindi | hi | 0 (0%) | 0% | Devanagari: no shaping | no | none | 3–5 h + 15–25 h shaping (shared with Arabic) |
 | Arabic | ar | 1,229 catalog rows; 124 strings fall back to English | partial | Drawing text shaped and laid out right to left (#287); interface fonts for Arabic on Linux, Windows and macOS; the UI is not mirrored (reading labels right to left is open PR #996) | contributed by @hasan-sdaif (#798); no native review recorded | partial | 1–2 h + 15–25 h RTL UI |
